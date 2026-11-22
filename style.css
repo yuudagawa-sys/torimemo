@@ -2480,3 +2480,14 @@ html.fxopen, html.fxopen body{overflow:hidden}
 /* 撮るボタンが出ている間は、知らせをボタンの上に出す（v129） */
 :root[data-quick="on"] .toast{ bottom:calc(166px + env(safe-area-inset-bottom)); }
 :root[data-quick="on"][data-ad="on"] .toast{ bottom:calc(166px + var(--adh) + env(safe-area-inset-bottom)); }
+
+/* ぶつかった記録を選ぶ画面（v130） */
+.clash{border:1px solid var(--line2); border-radius:var(--r); background:var(--card); padding:10px; display:grid; gap:8px}
+.clhead{display:flex; align-items:center; gap:10px}
+.clhead img{width:44px; height:44px; object-fit:cover; border-radius:var(--r)}
+.clhead b{font-size:14px}
+.cl2{display:grid; grid-template-columns:1fr 1fr; gap:8px; font-size:13px; line-height:1.5; word-break:break-word}
+.cl2 > div{background:var(--paper); border-radius:var(--r); padding:8px}
+.cl2 span{display:block; font-size:11px; color:var(--ink3); margin-bottom:3px; letter-spacing:.04em}
+.clbtns{display:flex; gap:8px}
+.clbtns button{flex:1; padding:8px 6px}

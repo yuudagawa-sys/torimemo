@@ -10,7 +10,7 @@
      切り替わったかどうかを、画面の側でも分かるようにしてある。
      黙って新しくなっていると、直したはずのものが
      届いているのか分からない */
-  var APPVER = "129";
+  var APPVER = "130";
 
   /* ============================================================
      小道具
@@ -112,7 +112,69 @@
   var TRACKED = ["exhibitions", "items", "templates", "brands", "boards"];
   function tracked(store) { return TRACKED.indexOf(store) >= 0; }
 
-  /* keep を立てると、すでに書いてある時刻をそのまま使う。
+  /* ------------------------------------------------------------
+     版の札（v130）
+     どちらが新しいかを、時刻ではなく「どの版から直したか」で決める。
+     端末の時計がずれていても、答えが変わらないようにするため。
+       ver  … この版の札。「端末の札:通し番号」
+       hist … これまでの版の札（この版が、どの版を土台に直されたか）
+     相手の版の札が、こちらの hist にあれば、こちらのほうが新しい。
+     どちらの hist にも相手が無ければ、両方で別々に直した（ぶつかった）。
+     同期の合間に何度直しても、送るまでは同じ版のまま上書きする。
+     そうしないと、メモを1文字打つたびに hist が伸びてしまう
+     ------------------------------------------------------------ */
+  var HIST_MAX = 60;
+  /* 札の無い前からの記録は、時刻と端末から札を作る。
+     同期済みのものなら、どの端末でも同じ札になる */
+  function verOf(r) { return (r && r.ver) || ("old:" + ((r && r.upBy) || "") + ":" + Number((r && r.upAt) || 0)); }
+  function histOf(r) { return (r && r.hist) || []; }
+  function nextVer() {
+    var n = Number(recall("vcount") || 0) + 1;
+    remember("vcount", String(n));
+    return devId() + ":" + n;
+  }
+  function verNo(v) {
+    var m = /^(.*):(\d+)$/.exec(String(v || ""));
+    return m ? { dev: m[1], n: Number(m[2]) } : null;
+  }
+  /* この端末で作って、まだ送っていない版か */
+  function unsentVer(v) {
+    var p = verNo(v);
+    return !!p && p.dev === devId() && p.n > Number(recall("vsealed") || 0);
+  }
+  function bumpVer(obj) {
+    var cur = obj.ver || (obj.upAt ? verOf(obj) : "");
+    var h = histOf(obj).slice();
+    if (cur && !unsentVer(cur) && h.indexOf(cur) < 0) h.push(cur);
+    obj.hist = h.slice(-HIST_MAX);
+    obj.ver = unsentVer(obj.ver) ? obj.ver : nextVer();
+  }
+  /* 2つの版をくらべる。a がこちら、b が相手。
+     "same"＝同じ ／ "mine"＝こちらが新しい ／ "theirs"＝相手が新しい ／ "clash"＝ぶつかった */
+  function compareVer(a, b) {
+    var va = verOf(a), vb = verOf(b);
+    if (va === vb) return "same";
+    if (histOf(a).indexOf(vb) >= 0) return "mine";
+    if (histOf(b).indexOf(va) >= 0) return "theirs";
+    /* 片方が札の無い前からの記録なら、前と同じく時刻でくらべる。
+       札を付けてから一度も直していないものに限られるので、長くは続かない */
+    if (!a.ver || !b.ver) return Number(b.upAt || 0) > Number(a.upAt || 0) ? "theirs" : "mine";
+    return "clash";
+  }
+  /* 「消した」と記録をくらべる。"dead"＝消えたまま ／ "alive"＝残す ／ "clash"＝ぶつかった */
+  function tombVs(t, r) {
+    var vr = verOf(r);
+    if (!t.ver) return Number(t.upAt || 0) >= Number(r.upAt || 0) ? "dead" : "alive";
+    /* 消したことを知ったうえで残した（ぶつかって「残す」を選んだ）記録 */
+    if (histOf(r).indexOf(t.ver) >= 0) return "alive";
+    /* 消した版そのもの、またはそれより前の版 */
+    if (t.del === vr || histOf(t).indexOf(vr) >= 0) return "dead";
+    if (!r.ver) return Number(t.upAt || 0) >= Number(r.upAt || 0) ? "dead" : "alive";
+    /* 消した版のあとで、別の端末が直していた */
+    return "clash";
+  }
+
+  /* keep を立てると、すでに書いてある時刻と版をそのまま使う。
      ドライブから降ろしたものを、降ろした時刻で塗り潰さないため */
   function stamp(store, obj, keep) {
     if (!obj || !tracked(store)) return obj;
@@ -120,19 +182,25 @@
       if (!obj.upAt) { obj.upAt = Date.now(); obj.upBy = obj.upBy || devId(); }
       return obj;
     }
+    /* 札は時刻を書き替える前に作る（前からの記録の札は、いまの時刻から作るため） */
+    bumpVer(obj);
     obj.upAt = Date.now();
     obj.upBy = devId();
     return obj;
   }
 
   /* 消したという記録。これが無いと、消したことが相手に伝わらず、
-     次に合わせたときに消したはずのものが戻ってきてしまう */
-  function goneRec(store, id) {
-    return { id: store + "/" + id, store: store, rid: id, upAt: Date.now(), upBy: devId() };
+     次に合わせたときに消したはずのものが戻ってきてしまう。
+     どの版を消したか（del）も持たせる。消したあとで別の端末が
+     直していたら、黙って消さずに聞くため */
+  function goneRec(store, id, rec) {
+    var g = { id: store + "/" + id, store: store, rid: id, upAt: Date.now(), upBy: devId(), ver: nextVer() };
+    if (rec) { g.del = verOf(rec); g.hist = histOf(rec).slice(-HIST_MAX); }
+    return g;
   }
 
   var DB = (function () {
-    var NAME = "expo-photo-note", VER = 5, dbp = null;
+    var NAME = "expo-photo-note", VER = 6, dbp = null;
 
     function open() {
       if (dbp) return dbp;
@@ -154,6 +222,10 @@
           /* 見た目の設定。中身は1件だけだが、同期に乗せるために
              ほかと同じ形（id と時刻を持つ記録）で置く */
           if (!d.objectStoreNames.contains("prefs")) d.createObjectStore("prefs", { keyPath: "id" });
+          /* v130：同期の前に自動で取る控え（snaps）と、ぶつかった記録（clash）。
+             どちらもこの端末だけのもので、同期には乗せない */
+          if (!d.objectStoreNames.contains("snaps")) d.createObjectStore("snaps", { keyPath: "id" });
+          if (!d.objectStoreNames.contains("clash")) d.createObjectStore("clash", { keyPath: "id" });
         };
         r.onsuccess = function () {
           var d = r.result;
@@ -167,6 +239,17 @@
       /* 開けなかったときは、その失敗を覚えたままにしない。次に使うとき、もう一度開きにいく */
       dbp.catch(function () { dbp = null; });
       return dbp;
+    }
+
+    /* 消す。同期に乗るものは、消す前の版を読んで「消した」に書き添える */
+    function kill(t, store, id) {
+      var os = t.objectStore(store);
+      if (!tracked(store)) { os.delete(id); return; }
+      var g = os.get(id);
+      g.onsuccess = function () {
+        t.objectStore("gone").put(goneRec(store, id, g.result));
+        os.delete(id);
+      };
     }
 
     function run(stores, mode, fn) {
@@ -224,7 +307,7 @@
         }).then(function (b) { return b.v; });
       },
       /* 普通の保存。触った時刻を今に書き替え、
-         「まだ送っていないものがある」と自動同期に知らせる。
+         「まだ送っていないものがある」と印をつける（上の帯に「未送信あり」が出る）。
          降ろしてきたものを入れる putRaw では知らせない。
          知らせると、受け取るたびに送り返して止まらなくなる */
       put: function (store, obj) {
@@ -256,10 +339,8 @@
       },
       del: function (store, id) {
         var names = tracked(store) ? [store, "gone"] : [store];
-        return run(names, "readwrite", function (t) {
-          t.objectStore(store).delete(id);
-          if (tracked(store)) t.objectStore("gone").put(goneRec(store, id));
-        }).then(function (r) { if (tracked(store)) touched(); return r; });
+        return run(names, "readwrite", function (t) { kill(t, store, id); })
+          .then(function (r) { if (tracked(store)) touched(); return r; });
       },
       delMany: function (pairs) {
         var names = [];
@@ -268,10 +349,7 @@
         var any = pairs.some(function (p) { return tracked(p[0]); });
         if (any) names.push("gone");
         return run(names, "readwrite", function (t) {
-          pairs.forEach(function (p) {
-            t.objectStore(p[0]).delete(p[1]);
-            if (tracked(p[0])) t.objectStore("gone").put(goneRec(p[0], p[1]));
-          });
+          pairs.forEach(function (p) { kill(t, p[0], p[1]); });
         }).then(function (r) { if (any) touched(); return r; });
       },
       /* よそから届いた「消した」を、その時刻のまま効かせる。
@@ -285,7 +363,9 @@
         });
       },
       wipe: function () {
-        return run(["exhibitions", "brands", "items", "blobs", "gone", "boards", "templates", "prefs"], "readwrite", function (t) {
+        return run(["exhibitions", "brands", "items", "blobs", "gone", "boards", "templates", "prefs", "snaps", "clash"], "readwrite", function (t) {
+          t.objectStore("snaps").clear();
+          t.objectStore("clash").clear();
           t.objectStore("templates").clear();
           t.objectStore("prefs").clear();
           t.objectStore("boards").clear();
@@ -531,7 +611,7 @@
         };
         timer = setTimeout(function () {
           /* 待っている間に、別の頼みで合鍵が取れていることがある。
-             （画面を触ったときの取り直し＝topUp がそれ）
+             （同期を押し直したときの取り直しなど）
              それなら、ここは転ばずにその合鍵をそのまま返す。
              転ばせてしまうと、せっかく取れたのに同期が死ぬ */
           if (gTok && Date.now() < gTokUntil) return win(gTok);
@@ -1683,31 +1763,13 @@
       gauge();
       askPersist();
       tellVer();
-      /* 画面が出てからにする。開いた瞬間に通信を始めると、
-         最初の描画がもたつく */
-      setTimeout(maybeSync, 2500);
-      watchSync();
+      /* 同期は押したときだけ（v130）。ぶつかりが残っていれば上の帯に出す */
+      countClash();
     }).catch(function (e) {
       booted = true;
       $("stage").innerHTML = '<div class="blank"><h2>データを開けませんでした</h2><p>' + esc(why(e)) + "</p></div>";
     });
 
-    /* ほかのアプリから戻ってきたとき。別の端末で触っていた分を拾う */
-    document.addEventListener("visibilitychange", function () {
-      if (!document.hidden) setTimeout(maybeSync, 800);
-    });
-    /* パソコンでは、窓を後ろに回しても「隠れた」ことにならない場合がある。
-       そのときは visibilitychange が一度も鳴らず、時計も止められてしまう。
-       窓が前に出たことを別の合図として拾っておく */
-    window.addEventListener("focus", function () { setTimeout(maybeSync, 600); });
-    window.addEventListener("pageshow", function () { setTimeout(maybeSync, 600); });
-    /* 合鍵の取り直しは、人が触った直後にしかできない。
-       どこを触っても拾えるように、捕まえる側で聞いておく */
-    ["pointerup", "keyup"].forEach(function (k) {
-      /* 少し待ってから。押したときの本来の仕事（写真を選ぶ窓を開ける、
-         画面を切り替える）を先に済ませてもらう */
-      document.addEventListener(k, function () { setTimeout(topUp, 700); }, true);
-    });
     /* 窓を閉じる前に、送り残しがあるなら印だけでも残す */
     window.addEventListener("pagehide", function () {
       if (unsent) remember("unsent", "1");
@@ -1872,7 +1934,8 @@
     if (!m) return;
     var el = $("syncBit");
     var off = navigator.onLine === false, t = "", k = "";
-    if (off) { t = "オフライン"; k = "off"; }
+    if (typeof clashN !== "undefined" && clashN) { t = "ぶつかり " + clashN + "件"; k = "off"; }
+    else if (off) { t = "オフライン"; k = "off"; }
     else if (typeof Shelf !== "undefined" && Shelf && Shelf.linked()) {
       if (typeof syncing !== "undefined" && syncing) { t = "同期中"; k = "run"; }
       else if (unsent) { t = "未送信あり"; k = "wait"; }
@@ -1888,7 +1951,7 @@
     el.className = "syncbit " + k;
     el.textContent = t;
   }
-  window.addEventListener("online", function () { paintSync(); setTimeout(maybeSync, 800); });
+  window.addEventListener("online", paintSync);
   window.addEventListener("offline", paintSync);
 
   /* ホームとフォルダの右下に出す「撮る」。1回押せばカメラが開く（v128）。
@@ -6529,7 +6592,6 @@
      ただし、うまくいかなかったときだけは必ず出す */
   var quietSync = false, syncing = false;
   /* 最後にしくじった時刻。しばらくは裏から呼ばれても走らない */
-  var failAt = 0, FAIL_GAP = 60 * 1000;
   /* いま何をしているか。押しても何も起きないように見えるのを防ぐため、
      走っている最中でも、そのときの様子を言えるようにしておく */
   var syncSince = 0, syncStep = "";
@@ -6542,7 +6604,6 @@
      「間が空いていない」と見なされて、そのまま送られずに残っていた。
      端末に書いておけば、開き直しても覚えている */
   var unsent = recall("unsent") === "1";
-  var touchTimer = null;
   /* 最後に何かを書いた時刻。同期の最中に書いたものを
      「送り終わった」と数えてしまわないために要る */
   var touchAt = 0;
@@ -6551,14 +6612,14 @@
     remember("unsent", on ? "1" : "");
     paintSync();
   }
-  function touched(fast) {
+  /* 書いたら「未送信あり」にするだけ。送るのは「同期する」を押したとき（v130） */
+  function touched() {
     touchAt = Date.now();
+    /* 書いた回数。送るものがあるかは、時刻ではなくこれで見る（v130）。
+       時刻で見ていたころは、時計が遅れている端末が「もう送ってある」と思い込み、
+       直したものを送らずにいた */
+    remember("wrote", String(Number(recall("wrote") || 0) + 1));
     markUnsent(true);
-    if (!Shelf.linked() || !autoSyncOn()) return;
-    /* 連打のたびに通信しない。手が止まってから送る。
-       見た目・広告・アイコンは1回で終わる操作なので、すぐ送る */
-    clearTimeout(touchTimer);
-    touchTimer = setTimeout(function () { maybeSync(); }, fast ? 2000 : 10000);
   }
 
   var syncRooms = null;   /* 置き場の番号。一度引いたら使い回す */
@@ -6567,7 +6628,7 @@
      置き場が変わったときに呼ぶ。新しい置き場には何も無いので、
      控えを信じると、送ったつもりのものが誰にも届かない */
   function forgetSync() {
-    remember("sentUpTo", "0");
+    remember("sentWrote", "");
     remember("sentAt", "");
     /* 見た目の指紋も忘れる。新しい置き場には、まだ何も置いていない */
     remember("sentMark", "");
@@ -6696,15 +6757,6 @@
     });
   }
 
-  /* いちばん新しい更新時刻。前に送ったときと同じなら、送るものは無い */
-  function newestAt(rec) {
-    var m = 0;
-    ["exhibitions", "items", "templates", "boards", "gone"].forEach(function (k) {
-      (rec[k] || []).forEach(function (x) { if (Number(x.upAt) > m) m = Number(x.upAt); });
-    });
-    return m;
-  }
-
   /* 記録が指している、写真・録音・書類の番号 */
   function partIds(items) {
     var seen = {}, out = [];
@@ -6718,16 +6770,30 @@
 
   /* 写真まで含めて、ぜんぶ向こうに在ると分かった印。
      次に開いたとき、置き場を数えにいかずに済ませるために控える */
-  function allSent(rec) {
-    remember("sentAll", String(newestAt(rec)));
+  function allSent(w) {
+    remember("sentAll", String(w));
     remember("sweptAt", String(Date.now()));
   }
   /* 念のため数え直す間隔。誰かがドライブから手で消していても、
      ここで気づける */
   var SWEEP_GAP = 24 * 60 * 60 * 1000;
 
+  /* 送り終えた版に印をつける。次にその記録を直したら、新しい版の札を付け、
+     送った版を hist に残す。印の前に直したぶん（まだ送っていない版）は、
+     同じ札のまま上書きしてよい。誰にも見せていないので */
+  function sealSent(rec) {
+    var me = devId(), top = Number(recall("vsealed") || 0);
+    ["exhibitions", "items", "templates", "boards", "gone"].forEach(function (k) {
+      (rec[k] || []).forEach(function (x) {
+        var p = verNo(x && x.ver);
+        if (p && p.dev === me && p.n > top) top = p.n;
+      });
+    });
+    remember("vsealed", String(top));
+  }
+
   function sendChanges() {
-    var place = null, rec = null, need = [], sent = 0, changed = false, mark = "";
+    var place = null, rec = null, need = [], sent = 0, changed = false, mark = "", wrote = "0";
     progress(4);
     step("ドライブに接続しています…");
     return syncPlace().then(function (p) {
@@ -6735,11 +6801,12 @@
       return myRecords();
     }).then(function (r) {
       rec = r;
-      /* 記録が変わったか。見た目と丸の絵は時刻で比べられないので、
-         前に送ったものとの食い違いで見る（lookMark） */
-      var now = newestAt(rec);
+      /* 記録が変わったか。書いた回数（wrote）が、前に送ったときと違えば変わっている。
+         見た目と丸の絵は、前に送ったものとの食い違いで見る（lookMark） */
+      wrote = String(Number(recall("wrote") || 0));
+      var now = wrote;
       mark = lookMark();
-      changed = now > Number(recall("sentUpTo") || 0) || mark !== recall("sentMark");
+      changed = wrote !== recall("sentWrote") || mark !== recall("sentMark");
       /* 前に「ぜんぶ上げ終わった」と分かっていて、そこから何も
          変えていないなら、写真置き場を数えにいく必要すらない。
          開くたびに何百件もの一覧を引かないで済む */
@@ -6763,7 +6830,7 @@
         if (want.indexOf(id) < 0) want.push(id);
       });
       need = want.filter(function (id) { return !there[id]; });
-      if (!changed && !need.length) { allSent(rec); return "same"; }
+      if (!changed && !need.length) { allSent(wrote); return "same"; }
 
       /* 記録を先に置き、写真はあとから送る。
          写真が何十枚もあると送り終わるまでに何分もかかる。
@@ -6788,10 +6855,11 @@
       });
       return Shelf.save(place.sync, myIndexName(),
         new Blob([body], { type: "application/json" })).then(function () {
+        sealSent(rec);
         remember("sentAt", String(Date.now()));
-        remember("sentUpTo", String(newestAt(rec)));
+        remember("sentWrote", wrote);
         remember("sentMark", mark);
-        if (!need.length) { allSent(rec); return null; }
+        if (!need.length) { allSent(wrote); return null; }
         step("写真を送っています…（" + need.length + "件）");
         var i = 0;
         return (function next() {
@@ -6807,7 +6875,7 @@
         })().then(function () {
           /* 1枚も取りこぼさずに上げ切ったときだけ、印をつける。
              落ちた分があるなら、次もちゃんと数え直す */
-          if (sent === need.length) allSent(rec);
+          if (sent === need.length) allSent(wrote);
         });
       });
     }).then(function (how) {
@@ -6819,13 +6887,16 @@
   /* ============================================================
      向こうの変わりを降ろす（第3段階）と、消えたものを合わせる（第4段階）
      ------------------------------------------------------------
-     突き合わせの決まりは二つだけ。
+     突き合わせの決まり（v130 で時刻から版の札に替えた）。
 
-       ・同じものが両方にあるなら、あとで触ったほうを採る
-       ・「消した」という記録が、その記録より新しければ、消えたままにする
+       ・同じものが両方にあるなら、相手の版をもとに直したほうを採る
+       ・両方で別々に直していたら（ぶつかった）、黙って上書きしない。
+         こちらはそのまま残し、相手の版を「ぶつかり」として控えて、本人に選んでもらう
+       ・「消した」は、消した版より新しく直されていなければ、消えたままにする。
+         消したあとで別の端末が直していたら、それもぶつかりとして聞く
 
-     逆に、消したあとに別の端末で直してあれば、そちらが新しいので残る。
-     どちらも時刻の比べ合いなので、迷うところがない。
+     前は「あとで触ったほうを採る」だった。端末の時計がずれていると
+     古いほうが勝つことがあり、両方で直すと片方が黙って消えていた。
      ============================================================ */
   var SYNCED = ["exhibitions", "items", "templates", "boards"];
 
@@ -6845,7 +6916,7 @@
   /* 届いた記録を、いまの中身に合わせる。写真の取り寄せまでやる */
   function applyIndexes(list, place) {
     var out = { add: 0, upd: 0, del: 0, got: 0, miss: 0 };
-    var mine = {}, kept = null, lost = [];
+    var mine = {}, kept = null;
 
     /* 見た目は、このアカウントの中でいちばん最後に変えたものに合わせる。
        どちらの端末が偉いということはない。時刻だけで決める */
@@ -6880,68 +6951,104 @@
       var pAt = Number(ix.paidAt || 0), pv = Number(ix.paid || 0) ? 1 : 0;
       if (pAt > payAt || (pAt === payAt && pv && !payWin)) { payAt = pAt; payWin = pv; }
     });
-    return myRecords().then(function (here) {
+    var clashes = [];
+    return Promise.all([myRecords(), DB.all("clash")]).then(function (r0) {
+      var here = r0[0], oldClash = r0[1] || [];
       SYNCED.forEach(function (st) {
         mine[st] = {};
         (here[st] || []).forEach(function (r) { mine[st][r.id] = r; });
       });
 
-      /* 「消した」は、こちらとあちらで新しいほうを残す */
-      var tomb = {};
-      function noteTomb(g) {
-        if (!g || !g.store || !g.rid) return;
-        var k = g.store + "/" + g.rid;
-        if (!tomb[k] || Number(g.upAt) > Number(tomb[k].upAt)) tomb[k] = g;
+      /* 「消した」。こちらのものと、向こうのもの（同じものは1つに）を分けて持つ */
+      var myTomb = {}, theirTomb = {};
+      (here.gone || []).forEach(function (g) {
+        if (g && g.store && g.rid) myTomb[g.store + "/" + g.rid] = g;
+      });
+      list.forEach(function (ix) {
+        (ix.gone || []).forEach(function (g) {
+          if (!g || !g.store || !g.rid) return;
+          var k = g.store + "/" + g.rid;
+          /* 版の札のあるほうを採る。どちらも同じ「消した」なので、決め方は何でもよい */
+          if (!theirTomb[k] || (!theirTomb[k].ver && g.ver)) theirTomb[k] = g;
+        });
+      });
+
+      var puts = [], kills = [], tombs = [], unTomb = [];
+      function clash(st, rid, cur, r, ix, tomb) {
+        clashes.push({ id: st + "/" + rid, store: st, rid: rid,
+          mine: cur || null, theirs: r || null, tomb: tomb || null,
+          dev: (ix && ix.dev) || (tomb && tomb.upBy) || "", devName: (ix && ix.name) || "", at: Date.now() });
       }
-      (here.gone || []).forEach(noteTomb);
-      list.forEach(function (ix) { (ix.gone || []).forEach(noteTomb); });
+      function ixOf(dev) {
+        for (var i = 0; i < list.length; i++) if (list[i].dev === dev) return list[i];
+        return null;
+      }
 
-      var puts = [], kills = [], tombs = [];
-
-      /* 1. 向こうにしか無いもの、向こうのほうが新しいものを採る */
+      /* 1. 向こうの記録。新しいほうを採る。両方で直していたら、ぶつかりとして控える */
       list.forEach(function (ix) {
         SYNCED.forEach(function (st) {
           (ix[st] || []).forEach(function (r) {
             if (!r || !r.id) return;
-            var t = tomb[st + "/" + r.id];
-            /* 消したあとの古い記録は、戻さない */
-            if (t && Number(t.upAt) >= Number(r.upAt || 0)) return;
-            var cur = mine[st][r.id];
-            if (!cur) { mine[st][r.id] = r; puts.push([st, r]); out.add++; return; }
-            if (Number(r.upAt || 0) > Number(cur.upAt || 0)) {
-              mine[st][r.id] = r; puts.push([st, r]); out.upd++;
+            var k = st + "/" + r.id, cur = mine[st][r.id];
+            if (!cur) {
+              var t = myTomb[k] || theirTomb[k];
+              if (t) {
+                var tv = tombVs(t, r);
+                if (tv === "dead") return;
+                /* こちらで消したものを、向こうで直していた。黙って消さずに聞く */
+                if (tv === "clash" && t === myTomb[k]) { clash(st, r.id, null, r, ix, t); return; }
+                /* 消したあとで直してある。戻す（「消した」は片づける） */
+                if (myTomb[k]) { unTomb.push(["gone", k]); delete myTomb[k]; }
+              }
+              mine[st][r.id] = r; puts.push([st, r]); out.add++;
+              return;
             }
+            var c = compareVer(cur, r);
+            if (c === "theirs") { mine[st][r.id] = r; puts.push([st, r]); out.upd++; }
+            else if (c === "clash") clash(st, r.id, cur, r, ix);
           });
         });
       });
 
-      /* 2. 向こうで消されたものを、こちらでも消す */
-      Object.keys(tomb).forEach(function (k) {
-        var g = tomb[k];
-        tombs.push(g);
-        var cur = mine[g.store] && mine[g.store][g.rid];
-        if (!cur) return;
-        /* 消したあとに直してあれば、そちらが新しいので残す */
-        if (Number(g.upAt) <= Number(cur.upAt || 0)) return;
-        kills.push([g.store, g.rid]);
-        if (g.store === "items") lost.push(cur);
+      /* 2. 向こうで消されたもの */
+      Object.keys(theirTomb).forEach(function (k) {
+        var g = theirTomb[k], cur = mine[g.store] && mine[g.store][g.rid];
+        if (!cur) {
+          /* こちらにも無い。「消した」を写して、ほかの端末にも伝わるようにする */
+          if (!myTomb[k]) { tombs.push(g); myTomb[k] = g; }
+          return;
+        }
+        var tv = tombVs(g, cur);
+        if (tv === "alive") return;
+        /* 向こうで消したものを、こちらで直していた。黙って消さずに聞く */
+        if (tv === "clash") { clash(g.store, g.rid, cur, null, ixOf(g.upBy), g); return; }
+        kills.push([g.store, g.rid]); tombs.push(g);
         delete mine[g.store][g.rid];
         out.del++;
       });
 
+      /* 3. 前に控えたぶつかりのうち、もう片がついたもの（相手が選んで送ってきた等）は外す */
+      var fresh = {};
+      clashes.forEach(function (c) { fresh[c.id] = 1; });
+      var dropClash = oldClash.filter(function (c) {
+        if (fresh[c.id]) return false;
+        var now = mine[c.store] && mine[c.store][c.rid];
+        if (c.theirs) return !!now && (verOf(now) === verOf(c.theirs) || histOf(now).indexOf(verOf(c.theirs)) >= 0);
+        /* 向こうが消していたもの：こちらからも消えたか、消したことを知ったうえで残したなら片がついた */
+        return !now || (c.tomb && histOf(now).indexOf(c.tomb.ver) >= 0);
+      }).map(function (c) { return ["clash", c.id]; });
+      out.clash = clashes.length;
+
       kept = Object.keys(mine.items).map(function (k) { return mine.items[k]; });
       progress(70);
-      return DB.putManyRaw(puts.concat(tombs.map(function (g) { return ["gone", g]; })))
-        .then(function () { return kills.length ? DB.dropRaw(kills, []) : null; });
-    }).then(function () {
-      /* 消えたものだけが指していた写真は、置いておいても使い道がない。
-         ほかの記録がまだ指しているものは残す */
-      if (!lost.length) return null;
-      var alive = {};
-      partIds(kept).forEach(function (id) { alive[id] = 1; });
-      var drop = partIds(lost).filter(function (id) { return !alive[id]; })
-        .map(function (id) { return ["blobs", id]; });
-      return drop.length ? DB.dropRaw(drop, []) : null;
+      return DB.putManyRaw(puts.concat(tombs.map(function (g) { return ["gone", g]; }))
+          .concat(clashes.map(function (c) { return ["clash", c]; })))
+        .then(function () {
+          var drop = kills.concat(unTomb).concat(dropClash);
+          return drop.length ? DB.dropRaw(drop, []) : null;
+        });
+      /* 消えた記録が指していた写真は、ここでは消さない。
+         同期の前に取った控えが指している間は残し、戻せるようにする（trimSnaps で片づける） */
     }).then(function () {
       /* 丸の絵の勝ち札が、置き場に実物の無い絵を指していないか先に見る。
          入れ直す前の端末の目録などが残っていると、取りに行っては失敗し続け、
@@ -6965,8 +7072,11 @@
       }).catch(function () {});
     }).then(function () {
       progress(74);
-      /* 3. 足りない写真・録音・書類を取り寄せる */
-      var want = partIds(kept);
+      /* 4. 足りない写真・録音・書類を取り寄せる。ぶつかった相手側の写真も
+         （「あちらを残す」を選んだときに、写真が無いと困るため） */
+      var theirsItems = clashes.filter(function (c) { return c.store === "items" && c.theirs; })
+        .map(function (c) { return c.theirs; });
+      var want = partIds(kept.concat(theirsItems));
       lookSkinIds(bestLook || readPrefs()).forEach(function (id) {
         if (want.indexOf(id) < 0) want.push(id);
       });
@@ -6990,7 +7100,8 @@
       step("写真を取り寄せています…（" + need.length + "件）");
       /* 名前から番号を引けるようにしておく。1件ずつ探すと何度も往復する */
       var type = {};
-      kept.forEach(function (it) {
+      kept.concat(clashes.filter(function (c) { return c.store === "items" && c.theirs; })
+        .map(function (c) { return c.theirs; })).forEach(function (it) {
         if (it.blobId) type[it.blobId] = it.mime || "application/octet-stream";
         /* 古い動画は表紙と本体が同じ番号。本体を JPEG と思い込まないように */
         if (it.thumbId && it.thumbId !== it.blobId) type[it.thumbId] = "image/jpeg";
@@ -7250,15 +7361,8 @@
     function fell(e) {
       if (e && e.message === KICKED) { kickedOut(); return; }
       progress(100);
-      /* しくじった直後に、また走り出さない。
-         送り残しがあると間合いの決まりが外れるので、
-         ここで押さえないと、だめな通信を何度も繰り返してしまう */
-      failAt = Date.now();
       /* 黙って走っているときに合鍵が取れなかっただけなら、騒がない。
-         ホーム画面のアプリ（とくにiPhone）では、人が触っていない間は
-         Googleの窓を開けさせてもらえない。次に画面を触ったときに
-         取り直して続ける（topUp）ので、放っておけば直る。
-         ただし半日つながっていないなら、それは伝えたほうがいい */
+         いまは押したときしか走らないので、ふつうは quiet にならない */
       var mute = quietSync && (e && e.message) === "quiet"
         && Date.now() - Number(recall("syncAt") || 0) < 12 * 60 * 60 * 1000;
       syncing = false; quietSync = false; syncStep = "";
@@ -7270,20 +7374,25 @@
       if (!again && /404/.test((e && e.message) || "")) {
         syncRooms = null;
         remember("driveRoot", "");
-        failAt = 0;
         return syncNow(after, quiet, mode, true);
       }
       if (!mute) toast(why(e), true);
     }
-    var NONE = { none: true, add: 0, upd: 0, del: 0, got: 0, miss: 0, swept: 0 };
+    var NONE = { none: true, add: 0, upd: 0, del: 0, got: 0, miss: 0, swept: 0, clash: 0 };
+    var down = NONE;
     try {
-    deviceCheck(false).then(function (k) {
+    /* 取り込む前に、いまの記録の控えを取る（送るだけのときは、こちらは何も変わらないので取らない）。
+       取り込んでから送る。ぶつかったものは、こちらの版のまま送るので、相手を上書きしない */
+    (mode === "up" ? Promise.resolve() : takeSnap("sync")).then(function () {
+      return deviceCheck(false);
+    }).then(function (k) {
       if (k === KICKED) throw new Error(KICKED);
-      return mode === "down" ? Promise.resolve({ same: true, sent: 0 }) : sendChanges();
+      return mode === "up" ? NONE : takeChanges();
+    }).then(function (d) {
+      down = d;
+      return mode === "down" ? { same: true, sent: 0 } : sendChanges();
     }).then(function (a) {
       up = a;
-      return mode === "up" ? NONE : takeChanges();
-    }).then(function (down) {
       progress(100);
       remember("syncAt", String(Date.now()));
       var said = [];
@@ -7296,6 +7405,7 @@
       if (down.miss) said.push("写真 " + down.miss + "件はまだ向こうが送り終わっていません");
       if (down.swept) said.push("重なっていた古い記録 " + down.swept + "件を片づけました");
       if (down.look) said.push("見た目をそろえました");
+      if (down.clash) said.push("ぶつかり " + down.clash + "件");
       /* 裏で5分おきに回っているときは、何か増えたときだけ知らせる。
          自分の記録を置き直しただけで毎回しゃべられると、うるさい */
       var worth = up.sent || down.add || down.upd || down.del || down.got || down.swept || down.look;
@@ -7314,7 +7424,11 @@
       seedFace();
       syncing = false; quietSync = false; syncStep = "";
       busyMark();
-      if (after) after();
+      /* ぶつかりがあれば、その場で選んでもらう */
+      countClash().then(function (rows) {
+        if (rows.length && down.clash && !quiet) clashSheet();
+        else if (after) after();
+      });
     }).catch(fell);
     } catch (e) {
       /* 走り出す前に転んだとき。ここで札を戻さないと、
@@ -7323,99 +7437,279 @@
     }
   }
 
-  /* 押さなくても合っている、が目当てなので、開いたときと、
-     ほかのことをして戻ってきたときに、そっと走らせる。
-     立て続けに動かないよう、前からしばらく空いているときだけ */
-  var AUTO_GAP = 5 * 60 * 1000;
-  var autoTimer = null;
-  /* 開きっぱなしのパソコンは、戻ってくることがないので
-     「戻ってきたとき」の合図が一度も来ない。時計でも見にいく */
-  function watchSync() {
-    clearInterval(autoTimer);
-    /* 1分おきに様子を見る。見るだけなら通信しないので安い。
-       5分の間合いは maybeSync の中で効くので、通信が増えることはない。
-       長い時計にしていると、パソコンのように窓を後ろに回したとき
-       ブラウザが時計そのものを止めてしまい、一度も鳴らないことがある */
-    autoTimer = setInterval(function () {
-      if (!document.hidden) maybeSync();
-    }, 60 * 1000);
+  /* ============================================================
+     同期は手で押したときだけ（v130）
+     ------------------------------------------------------------
+     前は、開いたとき・戻ってきたとき・5分おき・書いたあとに、裏で勝手に
+     同期していた。裏で走ると、ぶつかったときに本人がその場にいない。
+     iPhone のホーム画面アプリでは、裏で Google の合鍵を取り直せず、
+     つまずきのもとにもなっていた。いまは「同期する」を押したときだけ走る。
+     押すとまず控えを取り、取り込んで、ぶつかりがあれば選んでもらい、送る。
+     ============================================================ */
+
+  /* ---------- 同期の前の控え ----------
+     記録（フォルダ・写真のメモや項目・クリップボード・テンプレート・「消した」）を
+     端末の中に控える。写真そのものは控えない（大きいため）。
+     そのかわり、控えが指している写真は、同期で記録が消えても消さずに残す。
+     控えは直近3回ぶん。古い控えを捨てるときに、もうどこからも
+     指されていない写真を片づける */
+  var SNAP_KEEP = 3;
+  function takeSnap(why) {
+    return myRecords().then(function (r) {
+      var now = Date.now();
+      return DB.putRaw("snaps", { id: "s" + now, at: now, why: why || "sync", recs: r });
+    }).then(trimSnaps);
   }
-  function autoSyncOn() { return recall("autosync") !== "0"; }
-  /* now を立てると、間が空いていなくても走らせる。
-     時計からの呼び出しは、すでに間隔そのものなので待たせない */
-  function maybeSync(now) {
-    if (syncing || !Shelf.linked() || !autoSyncOn()) return;
-    /* 直前にしくじっているなら、少し待つ。
-       手で押したぶん（syncNow を直に呼ぶ）は、ここを通らない */
-    if (Date.now() - failAt < FAIL_GAP) return;
-    /* まだ送っていないものがあるときは、間を空けずに走らせる。
-       撮ったものがいつまでも向こうに出てこないと、同期の意味がない */
-    if (!now && !unsent && Date.now() - Number(recall("syncAt") || 0) < AUTO_GAP) return;
-    syncNow(null, true);
+  function trimSnaps() {
+    return Promise.all([DB.all("snaps"), DB.all("items"), DB.all("clash")]).then(function (r) {
+      var snaps = (r[0] || []).sort(function (a, b) { return b.at - a.at; });
+      var keep = snaps.slice(0, SNAP_KEEP), drop = snaps.slice(SNAP_KEEP);
+      if (!drop.length) return null;
+      var alive = {};
+      partIds(r[1]).forEach(function (id) { alive[id] = 1; });
+      keep.forEach(function (s) { partIds((s.recs || {}).items).forEach(function (id) { alive[id] = 1; }); });
+      (r[2] || []).forEach(function (c) {
+        if (c.store === "items") partIds([c.mine, c.theirs].filter(Boolean)).forEach(function (id) { alive[id] = 1; });
+      });
+      var pairs = drop.map(function (s) { return ["snaps", s.id]; });
+      drop.forEach(function (s) {
+        partIds((s.recs || {}).items).forEach(function (id) {
+          if (alive[id]) return;
+          alive[id] = 1;
+          pairs.push(["blobs", id]);
+        });
+      });
+      return DB.dropRaw(pairs, []);
+    }).catch(function () {});
+  }
+  function snapCount(s) {
+    var r = s.recs || {};
+    return { ex: (r.exhibitions || []).filter(function (x) { return !x.forBoard; }).length, it: (r.items || []).length };
+  }
+  function snapSheet() {
+    DB.all("snaps").then(function (rows) {
+      rows = (rows || []).sort(function (a, b) { return b.at - a.at; });
+      sheet('<div class="panel-head"><h3>控えから戻す</h3>'
+        + '<button class="iconbtn" id="snClose" aria-label="閉じる"><svg><use href="#i-x"/></svg></button></div>'
+        + '<div class="panel-body"><div class="stack">'
+        + (rows.length ? rows.map(function (s) {
+            var n = snapCount(s);
+            return '<button class="rowbtn" data-snap="' + esc(s.id) + '"><div><b>' + esc(whenTxt(s.at))
+              + (s.why === "restore" ? "（戻す前）" : "（同期の前）") + "</b>"
+              + "<span>フォルダ " + n.ex + "・" + n.it + " 件</span></div>"
+              + '<svg><use href="#i-back"/></svg></button>';
+          }).join("") : '<div class="hintline">まだ控えはありません。</div>')
+        + "</div></div>", "dialog");
+      $("snClose").onclick = closeSheet;
+      Array.prototype.forEach.call(document.querySelectorAll("[data-snap]"), function (b) {
+        b.onclick = function () {
+          var s = null, id = b.getAttribute("data-snap");
+          rows.forEach(function (x) { if (x.id === id) s = x; });
+          if (!s) return;
+          askYesNo({
+            title: whenTxt(s.at) + " に戻す",
+            body: "そのあとに足したもの・直したものは、この控えの形に戻ります。戻す前の形も控えに残します。",
+            ok: "戻す"
+          }, function () { restoreSnap(s); });
+        };
+      });
+    }).catch(function (e) { toast(why(e), true); });
+  }
+  /* 控えの形に戻す。戻したものは「この端末で直したもの」として新しい版の札を付ける。
+     そうしないと、次に同期したとき、ほかの端末の新しいほうに負けて元に戻ってしまう */
+  function restoreSnap(s) {
+    progress(10);
+    takeSnap("restore").then(function () {
+      return myRecords();
+    }).then(function (here) {
+      var puts = [], dels = [], unTomb = [], tomb = {};
+      (here.gone || []).forEach(function (g) { tomb[g.id] = g; });
+      SYNCED.forEach(function (st) {
+        var now = {}, then = {};
+        (here[st] || []).forEach(function (r) { now[r.id] = r; });
+        ((s.recs || {})[st] || []).forEach(function (r) { then[r.id] = r; });
+        Object.keys(now).forEach(function (id) { if (!then[id]) dels.push([st, id]); });
+        Object.keys(then).forEach(function (id) {
+          var a = then[id], b = now[id];
+          if (b && verOf(a) === verOf(b)) return;
+          var c = JSON.parse(JSON.stringify(a));
+          if (b) {
+            /* いまの版を土台に直した、という形にする */
+            c.ver = b.ver; c.hist = histOf(b).slice();
+            if (!b.ver) { delete c.ver; c.upAt = b.upAt; c.upBy = b.upBy; }
+          } else {
+            var g = tomb[st + "/" + id];
+            if (g) {
+              /* 消したことを知ったうえで戻す */
+              c.hist = histOf(a).concat(g.ver ? [g.ver] : []).slice(-HIST_MAX);
+              unTomb.push(["gone", g.id]);
+            }
+          }
+          puts.push([st, c]);
+        });
+      });
+      progress(50);
+      return DB.putMany(puts).then(function () {
+        return dels.length ? DB.delMany(dels) : null;
+      }).then(function () {
+        return unTomb.length ? DB.dropRaw(unTomb, []) : null;
+      });
+    }).then(function () {
+      progress(100);
+      closeSheet();
+      return reloadAll();
+    }).then(function () {
+      toast("控えの形に戻しました");
+    }).catch(function (e) { progress(100); toast(why(e), true); });
   }
 
-  /* 人が触ったついでに、合鍵を取り直しておく。
-     ホーム画面のアプリ（とくにiPhone）では、人が触っていない間は
-     Googleの窓を開けさせてもらえない。時計や「戻ってきたとき」から
-     走った同期が「つながりませんでした」で終わるのは、たいていこれが理由。
-     触ったその直後なら許されるので、そこで静かに済ませてしまう。
-     指を離したとき（pointerup）に拾う。押した瞬間だと、
-     長押しで並べ替えている最中に窓が開いて、その手が中断されてしまう */
-  var TOPUP_LEAD = 10 * 60 * 1000;    /* 切れる10分前から取り直す */
-  var topupAt = 0, topupDead = 0;
-  function topUp() {
-    if (!Shelf.linked() || !autoSyncOn()) return;
-    /* 写真を選ぶ窓を開けている間は、割り込まない。
-       合鍵の取り直しはGoogleの窓を開ける動きなので、
-       ここで割り込むと、選ぶ窓のほうが引っ込んでしまう */
-    if (Date.now() - fileAt < 45 * 1000) return;
-    /* 連打のたびにGoogleへ頼まない */
-    if (Date.now() - topupAt < 30 * 1000) return;
-    /* 触っても取れなかったときは、しばらく触らない。
-       そうしないと、ログインが切れている間、触るたびに窓が開きかける */
-    if (Date.now() - topupDead < 5 * 60 * 1000) return;
-    /* まだ十分もつ合鍵があるなら、何もしない */
-    if (gTok && Date.now() < gTokUntil - TOPUP_LEAD) return;
-    /* 人に許可画面を出している最中なら、邪魔をしない */
-    if (gWait.ask) return;
-    topupAt = Date.now();
-    /* 前に頼んだぶんが宙ぶらりんなら、それは窓が開かなかったもの。
-       待っていても返事は来ないので、乗らずに新しく頼み直す。
-       ここで待ち合わせてしまうと、せっかく触ってもらった
-       いちばん大事な一回を取りこぼす */
-    var p = gKeyNow(true);
-    gWait.quiet = p;
-    function clear() { if (gWait.quiet === p) gWait.quiet = null; }
-    p.then(clear, clear);
-    p.then(function () {
-      /* 取れた。止まっていたぶんを、ここで進める。
-         いま走っている同期は、合鍵待ちで止まっていたはず。
-         それが動き出すか、転んで終わるかを見てから、やり直す */
-      topupDead = 0; failAt = 0; gQuietDead = 0;
-      afterSync(function () { failAt = 0; maybeSync(true); });
-    }, function () { topupDead = Date.now(); });
+  /* ---------- ぶつかった記録 ---------- */
+  var clashN = 0;
+  function countClash() {
+    return DB.all("clash").then(function (rows) {
+      clashN = (rows || []).length;
+      paintSync();
+      return rows || [];
+    }, function () { return []; });
   }
-
-  /* いま走っている同期が終わるのを待って、続きをやる。
-     走っている最中に呼んでも maybeSync は帰ってしまうので、
-     ここを通さないと、触って立て直したぶんが取りこぼされる */
-  function afterSync(run) {
-    var n = 0;
-    (function look() {
-      if (!syncing) return run();
-      if (++n > 90) return;            /* 1分半見て駄目なら、あきらめる */
-      setTimeout(look, 1000);
-    })();
+  function clashKind(st) {
+    return st === "items" ? "写真・メモ" : st === "exhibitions" ? "フォルダ"
+      : st === "boards" ? "クリップボード" : "テンプレート";
   }
-
-  /* しばらくつながっていないときの一言。原因はたいてい合鍵で、
-     画面を触れば取り直せる。黙って古いままにしておくと、
-     同期しているつもりで使ってしまう */
-  function syncLateSay() {
-    if (!Shelf.linked()) return "";
-    var at = Number(recall("syncAt") || 0);
-    if (!at || Date.now() - at < 2 * 60 * 60 * 1000) return "";
-    return "しばらくつながっていません。この画面をひと触りすると、つなぎ直します。";
+  /* くらべるための短い中身 */
+  function clashSay(st, r) {
+    if (!r) return "<i>消しました</i>";
+    var bits = [];
+    if (st === "items") {
+      var ex = exById(r.exId);
+      if (ex) bits.push("フォルダ：" + esc(ex.name));
+      if (r.memo) bits.push("メモ：" + esc(String(r.memo).slice(0, 80)));
+      var ft = fieldText(r);
+      if (ft) bits.push(esc(ft));
+      if ((r.tags || []).length) bits.push("#" + r.tags.map(esc).join(" #"));
+      if (r.fav) bits.push("★");
+      if (!bits.length) bits.push("（メモなし）");
+    } else {
+      bits.push(esc(r.name || "（名前なし）"));
+      if (r.date) bits.push(esc(r.date));
+      if (r.venue) bits.push(esc(r.venue));
+    }
+    return bits.join("<br>");
+  }
+  function clashSheet() {
+    countClash().then(function (rows) {
+      if (!rows.length) { closeSheet(); toast("ぶつかっている記録はありません"); return; }
+      var thumbs = [];
+      rows.forEach(function (c) {
+        if (c.store !== "items") return;
+        var r = c.mine || c.theirs;
+        if (r && r.thumbId) thumbs.push(r.thumbId);
+      });
+      return ensureUrls(thumbs).then(function () {
+        sheet('<div class="panel-head"><h3>ぶつかった記録（' + rows.length + "）</h3>"
+          + '<button class="iconbtn" id="clClose" aria-label="閉じる"><svg><use href="#i-x"/></svg></button></div>'
+          + '<div class="panel-body"><div class="stack">'
+          + rows.map(function (c) {
+              var r = c.mine || c.theirs, img = r && r.thumbId && urlCache[r.thumbId];
+              var del = !c.mine || !c.theirs;
+              return '<div class="clash">'
+                + '<div class="clhead">' + (img ? '<img src="' + img + '" alt="">' : "")
+                + "<b>" + clashKind(c.store) + "</b></div>"
+                + '<div class="cl2"><div><span>この端末</span>' + clashSay(c.store, c.mine) + "</div>"
+                + "<div><span>" + esc(c.devName || "ほかの端末") + "</span>" + clashSay(c.store, c.theirs) + "</div></div>"
+                + '<div class="clbtns">'
+                + (del
+                  ? '<button class="ghost" data-cl="' + esc(c.id) + '" data-pick="keep">残す</button>'
+                    + '<button class="ghost" data-cl="' + esc(c.id) + '" data-pick="drop">消す</button>'
+                  : '<button class="ghost" data-cl="' + esc(c.id) + '" data-pick="mine">こちら</button>'
+                    + '<button class="ghost" data-cl="' + esc(c.id) + '" data-pick="theirs">あちら</button>'
+                    + '<button class="ghost" data-cl="' + esc(c.id) + '" data-pick="both">両方</button>')
+                + "</div></div>";
+            }).join("")
+          + "</div></div>", "dialog");
+        $("clClose").onclick = closeSheet;
+        Array.prototype.forEach.call(document.querySelectorAll("[data-cl]"), function (b) {
+          b.onclick = function () {
+            var id = b.getAttribute("data-cl"), c = null;
+            rows.forEach(function (x) { if (x.id === id) c = x; });
+            if (!c) return;
+            settleClash(c, b.getAttribute("data-pick")).then(function () {
+              return reloadAll();
+            }).then(function () {
+              return countClash();
+            }).then(function (left) {
+              if (left.length) clashSheet();
+              else { closeSheet(); toast("選び終わりました。「同期する」で、ほかの端末にも伝わります"); }
+            }).catch(function (e) { toast(why(e), true); });
+          };
+        });
+      });
+    });
+  }
+  /* 選んだ答えを書く。どれを選んでも、両方の版の札を hist に入れておく。
+     そうすると、相手の端末は「この答えは自分の版を知ったうえのもの」と分かり、
+     次の同期でもうぶつからずに、こちらの答えを採る */
+  function settleClash(c, pick) {
+    var st = c.store, k = c.id;
+    var tags = [];
+    [c.mine, c.theirs].forEach(function (r) {
+      if (!r) return;
+      tags = tags.concat(histOf(r)).concat([verOf(r)]);
+    });
+    if (c.tomb) tags = tags.concat([c.tomb.ver, c.tomb.del]).concat(histOf(c.tomb));
+    function merged(base) {
+      var h = histOf(base).slice();
+      tags.forEach(function (t) { if (t && h.indexOf(t) < 0) h.push(t); });
+      return h.slice(-HIST_MAX);
+    }
+    var done = DB.dropRaw([["clash", k]], []);
+    if (pick === "both" && c.mine && c.theirs) {
+      /* こちらはそのまま残し（相手の版も知った印をつける）、相手のものは別の1件として足す */
+      return done.then(function () { return DB.get(st, c.rid); }).then(function (now) {
+        var a = now || c.mine;
+        a.hist = merged(a);
+        var b = JSON.parse(JSON.stringify(c.theirs));
+        b.id = uid(); delete b.ver; delete b.hist; delete b.upAt;
+        if (st !== "items" && b.name) b.name = dedupeName(b.name + "（" + (c.devName || "ほかの端末") + "）");
+        return DB.putMany([[st, a], [st, b]]);
+      });
+    }
+    if (pick === "mine" || pick === "keep") {
+      if (c.mine) {
+        return done.then(function () { return DB.get(st, c.rid); }).then(function (now) {
+          var a = now || c.mine;
+          a.hist = merged(a);
+          return DB.put(st, a);
+        });
+      }
+      /* こちらは消していて、残すを選んだ：相手のものを戻す */
+      return done.then(function () {
+        var b = JSON.parse(JSON.stringify(c.theirs));
+        b.hist = merged(b);
+        return DB.dropRaw([["gone", k]], []).then(function () { return DB.put(st, b); });
+      });
+    }
+    if (pick === "theirs" || pick === "drop") {
+      if (c.theirs) {
+        return done.then(function () {
+          var b = JSON.parse(JSON.stringify(c.theirs));
+          b.hist = merged(b);
+          /* こちらで消していたなら、その「消した」は片づける */
+          return (c.mine ? Promise.resolve() : DB.dropRaw([["gone", k]], [])).then(function () { return DB.put(st, b); });
+        });
+      }
+      /* 向こうは消していて、消すを選んだ：こちらも消す。
+         写真そのものは、同期の前の控えが指している間は残る */
+      return done.then(function () {
+        if (!c.mine) return null;
+        return DB.get(st, c.rid).then(function (now) {
+          if (!now) return null;
+          now.hist = merged(now);
+          return DB.putRaw(st, now).then(function () { return DB.del(st, c.rid); });
+        });
+      });
+    }
+    return done;
   }
 
 
@@ -7634,6 +7928,15 @@
   }
 
   var syncWatch = null;
+  /* 同期のボタンの下の一行。走っている間は様子、ふだんは前回の時刻 */
+  function syncSay() {
+    if (syncing) return syncStep || "いま同期しています…";
+    return (unsent ? "未送信あり・" : "") + "前回：" + whenTxt(recall("syncAt"));
+  }
+  function putSay() {
+    return (unsent ? "未送信あり・" : "") + "前回：" + whenTxt(recall("sentAt"));
+  }
+
   function teamSheet() {
     function paintTeam() {
       var on = Shelf.linked();
@@ -7655,21 +7958,22 @@
           + '<input class="inp" id="tmDev" value="' + esc(deviceName()) + '">'
           + '<div class="hintline">送ったものを見分けるための名前です。端末ごとに1つ保管します</div></div>'
           + '<div class="label" style="margin-top:10px">ほかの端末とそろえる</div>'
-          + '<button class="rowbtn' + (syncing ? " working" : "") + '" id="tmGet"><div><b>ほかの端末の変更を取り込む</b>'
-          + '<span id="tmSyncSay">' + (syncing
-              ? esc(syncStep || "いま同期しています…")
-              : syncLateSay()
-                + "ほかの端末が置いた新しいものを読み込みます。この端末のものは何も変わりません。"
-                + "最後に取り込んだのは " + whenTxt(recall("tookAt"))) + "</span></div>"
+          /* 同期は押したときだけ（v130）。ふだんはこの1つを押せばよい */
+          + '<button class="rowbtn' + (syncing ? " working" : "") + '" id="tmSync"><div><b>同期する</b>'
+          + '<span id="tmSyncSay">' + syncSay() + "</span></div>"
           + '<svg><use href="#i-sync"/></svg></button>'
-          + '<button class="rowbtn" id="tmPut"><div><b>この端末の変更を送る</b>'
-          + '<span id="tmPutSay">' + (unsent ? "まだ送っていないものがあります。" : "")
-          + "ふだんは撮った・書いたあと自動で送られます。急ぐときだけ押してください。"
-          + "最後に送ったのは " + whenTxt(recall("sentAt")) + "</span></div>"
+          + (clashN ? '<button class="rowbtn" id="tmClash"><div><b>ぶつかった記録 ' + clashN + " 件</b>"
+              + "<span>どちらを残すか選んでください</span></div>"
+              + '<svg><use href="#i-help"/></svg></button>' : "")
+          + '<button class="rowbtn" id="tmGet"><div><b>取り込むだけ</b>'
+          + "<span>前回：" + whenTxt(recall("tookAt")) + "</span></div>"
+          + '<svg><use href="#i-sync"/></svg></button>'
+          + '<button class="rowbtn" id="tmPut"><div><b>送るだけ</b>'
+          + '<span id="tmPutSay">' + putSay() + "</span></div>"
           + '<svg><use href="#i-up"/></svg></button>'
-          + '<label class="rowbtn" for="tmAuto" style="cursor:pointer"><div><b>開いたときに自動で同期</b>'
-          + "<span>ほかのことをして戻ってきたときも、そっと合わせます（送りと取り込みの両方）</span></div>"
-          + '<input type="checkbox" id="tmAuto"' + (recall("autosync") === "0" ? "" : " checked") + "></label>"
+          + '<button class="rowbtn" id="tmSnap"><div><b>控えから戻す</b>'
+          + "<span>同期の前の形に戻せます（直近3回）</span></div>"
+          + '<svg><use href="#i-back"/></svg></button>'
           + '<button class="rowbtn" id="tmSave"><div><b>セーブ・ロード</b>'
           + "<span>5つのスロットに控えを取り、好きなところに戻せます</span></div>"
           + '<svg><use href="#i-up"/></svg></button>'
@@ -7727,6 +8031,15 @@
         toast("この端末は「" + deviceName() + "」として送ります");
       };
 
+      var sb = $("tmSync");
+      if (sb) sb.onclick = function () {
+        if (dev) remember("devname", dev.value.trim());
+        syncNow(function () { teamSheet(); }, false, "both");
+      };
+      var cl = $("tmClash");
+      if (cl) cl.onclick = clashSheet;
+      var sn = $("tmSnap");
+      if (sn) sn.onclick = snapSheet;
       var sy = $("tmGet");
       if (sy) sy.onclick = function () {
         if (dev) remember("devname", dev.value.trim());
@@ -7745,26 +8058,11 @@
       syncWatch = setInterval(function () {
         var e = $("tmSyncSay");
         if (!e) { clearInterval(syncWatch); syncWatch = null; return; }
-        var row = $("tmGet"), e2 = $("tmPutSay");
-        if (syncing) {
-          e.textContent = syncStep || "いま同期しています…";
-          if (row) row.classList.add("working");
-          return;
-        }
-        if (row) row.classList.remove("working");
-        e.textContent = syncLateSay()
-          + "ほかの端末が置いた新しいものを読み込みます。この端末のものは何も変わりません。"
-          + "最後に取り込んだのは " + whenTxt(recall("tookAt"));
-        if (e2) e2.textContent = (unsent ? "まだ送っていないものがあります。" : "")
-          + "ふだんは撮った・書いたあと自動で送られます。急ぐときだけ押してください。"
-          + "最後に送ったのは " + whenTxt(recall("sentAt"));
+        var row = $("tmSync"), e2 = $("tmPutSay");
+        if (row) row.classList.toggle("working", !!syncing);
+        e.textContent = syncSay();
+        if (e2) e2.textContent = putSay();
       }, 1200);
-
-      var au = $("tmAuto");
-      if (au) au.onchange = function () {
-        remember("autosync", this.checked ? "1" : "0");
-        toast(this.checked ? "自動で同期します" : "自動の同期をやめました");
-      };
 
       var sv = $("tmSave");
       if (sv) sv.onclick = function () {
@@ -7920,11 +8218,11 @@
           "<p>使う端末それぞれで、画面の<b>" + meWhere() + "</b>から同じGoogleアカウントにログインします。"
           + "</p><p>写真はあなたのGoogleドライブに直接保存されます。フォルポのサーバーには送られません。</p>"
           + "<p>ログインしなくても、この端末ではそのまま使えます。</p>"
-          + "<p>つないだあとは、<b>アプリを開いたときと、ほかのことをして戻ってきたとき</b>に自動で合わせます。"
-          + "手で合わせたいときは「ほかの端末の変更を取り込む」を押します。</p>"
+          + "<p>同期は<b>「同期する」を押したときだけ</b>動きます。まだ送っていないものがあると、画面の上に「未送信あり」と出ます。</p>"
           + "<p>写真は<b>一度送れば二度は送りません</b>。2回目からは記録だけなので、通信はごくわずかです。</p>"
-          + "<p>同じものを両方の端末で直したときは、<b>あとで直したほう</b>が残ります。"
-          + "片方で消して、もう片方でそのあと直していたときは、直したほうが残ります。</p>")
+          + "<p>同じものを両方の端末で直していたときは、黙って上書きしません。<b>どちらを残すか選ぶ画面</b>が出ます。"
+          + "片方で消して、もう片方で直していたときも同じです。</p>"
+          + "<p>同期の前には、自動で<b>控え</b>を取ります。「控えから戻す」で、直近3回の同期の前の形に戻せます。</p>")
 
       + qa("セーブ・ロード",
           "<p>いまの中身をまるごとひとつにまとめて、ドライブの5つのスロットに置きます。"
@@ -7948,13 +8246,13 @@
           + meWhere() + "から、もう一度ログインすれば直ります。</p>"
           + "<p><b>片方の端末にだけ出てこない</b><br>その端末がまだログインしていない可能性があります。"
           + meWhere() + "を押すと、いまログインしている端末が並びます。"
-          + "そこに出てこない端末では、ログインして「この端末の変更を送る」を一度押してください。</p>"
+          + "そこに出てこない端末では、ログインして「同期する」を一度押してください。</p>"
           + "<p><b>ログインしているのに、相手の端末が出てこない</b><br>"
           + meWhere() + " → <b>置き場を調べる</b>を、両方の端末で押して見比べてください。"
           + "「使っているフォルダ」が同じなら、あとは同期を押すだけでそろいます。"
           + "違っていても、もう一度同期すれば、古いほうのフォルダに自動でそろいます。</p>"
           + "<p><b>写真のところが空のまま</b><br>相手の端末が、まだ写真を送り終わっていません。"
-          + "相手の端末でフォルポを開いたままにしておくと送り終わり、次の同期で届きます。</p>"
+          + "相手の端末で「同期する」を押し、送り終わるまで開いたままにしておくと、次の同期で届きます。</p>"
           + "<p><b>一緒に使う人がログインできない</b><br>いまはお試しの段階で、"
           + "Google側に登録した人しか使えません。その人のGmailを登録する必要があります。</p>"
           + "<p><b>容量が気になる</b><br>設定の<b>端末の使用量</b>で見られます。"
