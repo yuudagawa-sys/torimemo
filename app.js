@@ -10,7 +10,7 @@
      切り替わったかどうかを、画面の側でも分かるようにしてある。
      黙って新しくなっていると、直したはずのものが
      届いているのか分からない */
-  var APPVER = "130";
+  var APPVER = "131";
 
   /* ============================================================
      小道具
@@ -7937,6 +7937,9 @@
     return (unsent ? "未送信あり・" : "") + "前回：" + whenTxt(recall("sentAt"));
   }
 
+  /* 「くわしい操作」を開いたかどうか。押したあとに画面を描き直しても閉じないように、
+     アプリを閉じるまで覚えておく */
+  var tmMoreOpen = false;
   function teamSheet() {
     function paintTeam() {
       var on = Shelf.linked();
@@ -7965,17 +7968,20 @@
           + (clashN ? '<button class="rowbtn" id="tmClash"><div><b>ぶつかった記録 ' + clashN + " 件</b>"
               + "<span>どちらを残すか選んでください</span></div>"
               + '<svg><use href="#i-help"/></svg></button>' : "")
-          + '<button class="rowbtn" id="tmGet"><div><b>取り込むだけ</b>'
-          + "<span>前回：" + whenTxt(recall("tookAt")) + "</span></div>"
-          + '<svg><use href="#i-sync"/></svg></button>'
-          + '<button class="rowbtn" id="tmPut"><div><b>送るだけ</b>'
-          + '<span id="tmPutSay">' + putSay() + "</span></div>"
-          + '<svg><use href="#i-up"/></svg></button>'
           + '<button class="rowbtn" id="tmSnap"><div><b>控えから戻す</b>'
           + "<span>同期の前の形に戻せます（直近3回）</span></div>"
           + '<svg><use href="#i-back"/></svg></button>'
           + '<button class="rowbtn" id="tmSave"><div><b>セーブ・ロード</b>'
           + "<span>5つのスロットに控えを取り、好きなところに戻せます</span></div>"
+          + '<svg><use href="#i-up"/></svg></button>'
+          /* ふだんは「同期する」だけでよい（v131）。片方だけの同期と、
+             困ったときに調べる道具は、閉じた「くわしい操作」の中にしまう */
+          + '<details class="more" id="tmMore"' + (tmMoreOpen ? " open" : "") + '><summary>くわしい操作</summary><div class="stack">'
+          + '<button class="rowbtn" id="tmGet"><div><b>取り込むだけ</b>'
+          + "<span>前回：" + whenTxt(recall("tookAt")) + "</span></div>"
+          + '<svg><use href="#i-sync"/></svg></button>'
+          + '<button class="rowbtn" id="tmPut"><div><b>送るだけ</b>'
+          + '<span id="tmPutSay">' + putSay() + "</span></div>"
           + '<svg><use href="#i-up"/></svg></button>'
           + '<button class="rowbtn" id="tmTest"><div><b>やりとりできるか試す</b>'
           + "<span>置き場所を1つ作って、すぐ消します。写真は送りません</span></div>"
@@ -7985,6 +7991,7 @@
           + "片方の端末だけそろわないときに、二台で見比べてください</span></div>"
           + '<svg><use href="#i-help"/></svg></button>'
           + '<div id="tmProbeOut"></div>'
+          + "</div></details>"
           + '<button class="danger" id="tmOff">ログアウト</button>'
         : '<button class="rowbtn" id="tmOn"><div><b>Googleでログイン</b></div>'
           + '<svg><use href="#i-sync"/></svg></button>';
@@ -8031,6 +8038,8 @@
         toast("この端末は「" + deviceName() + "」として送ります");
       };
 
+      var mo = $("tmMore");
+      if (mo) mo.ontoggle = function () { tmMoreOpen = mo.open; };
       var sb = $("tmSync");
       if (sb) sb.onclick = function () {
         if (dev) remember("devname", dev.value.trim());
@@ -8248,7 +8257,7 @@
           + meWhere() + "を押すと、いまログインしている端末が並びます。"
           + "そこに出てこない端末では、ログインして「同期する」を一度押してください。</p>"
           + "<p><b>ログインしているのに、相手の端末が出てこない</b><br>"
-          + meWhere() + " → <b>置き場を調べる</b>を、両方の端末で押して見比べてください。"
+          + meWhere() + " → <b>くわしい操作</b> → <b>置き場を調べる</b>を、両方の端末で押して見比べてください。"
           + "「使っているフォルダ」が同じなら、あとは同期を押すだけでそろいます。"
           + "違っていても、もう一度同期すれば、古いほうのフォルダに自動でそろいます。</p>"
           + "<p><b>写真のところが空のまま</b><br>相手の端末が、まだ写真を送り終わっていません。"
