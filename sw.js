@@ -4,7 +4,7 @@
  * 電波がなくても起動できるようにする。
  * 写真やメモは IndexedDB 側にあるので、ここでは扱わない。
  */
-var CACHE = "expo-note-v132";
+var CACHE = "expo-note-v133";
 var SHELL = [
   "./",
   "./index.html",

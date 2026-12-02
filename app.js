@@ -10,7 +10,7 @@
      切り替わったかどうかを、画面の側でも分かるようにしてある。
      黙って新しくなっていると、直したはずのものが
      届いているのか分からない */
-  var APPVER = "132";
+  var APPVER = "133";
 
   /* ============================================================
      小道具
@@ -6406,6 +6406,10 @@
     } catch (e) { return false; }
   }
   var PICMAX = 20;   /* 渡しすぎると共有シートが開かない端末がある */
+  /* AIに渡すときは10枚まで（v133）。受け取れる数はAIのアプリごとに違い、
+     多すぎると黙って先頭だけ受け取るアプリもある。そうなると、どの写真が
+     渡ったか分からなくなるので、こちらで先に10枚に絞る。続きは選び直して渡す */
+  var AIMAX = 10;
 
   function exportSheet(ex, src, partial) {
     var pics = sortItems(src.filter(function (it) {
@@ -6426,7 +6430,7 @@
       + ((pics.length && canSharePics())
           ? '<button class="rowbtn" id="xAi"><div><b>AIに渡す（写真とメモ）</b>'
             + "<span>写真と、メモの文書（メモ.txt）を一緒に渡します。"
-            + (pics.length > PICMAX ? "写真ははじめの " + PICMAX + " 枚。" : "") + "</span></div>"
+            + (pics.length > AIMAX ? "写真ははじめの " + AIMAX + " 枚。" : "") + "</span></div>"
             + '<svg><use href="#i-share"/></svg></button>'
           : "")
       + '<button class="rowbtn" id="xZip"><div><b>写真とメモ（ZIP）</b>'
@@ -6483,10 +6487,20 @@
        メモは .txt にする（.md だと共有シートで受け取らない相手がある） */
     var xa = $("xAi");
     if (xa) xa.onclick = function () {
-      var md = notesMarkdown(ex, src);
+      /* 撮った順に並べて、10枚目の写真までで切る。メモもその分だけ書く。
+         渡していない写真のメモまで書くと、AIが写真の無いメモに迷うため */
+      var cut = [], nPic = 0, over = false;
+      src.slice().sort(function (a, b) { return (a.createdAt || 0) - (b.createdAt || 0); }).forEach(function (it) {
+        if (over) return;
+        var pic = it.kind === "photo" && it.blobId;
+        if (pic && nPic >= AIMAX) { over = true; return; }
+        cut.push(it);
+        if (pic) nPic++;
+      });
+      var md = notesMarkdown(ex, cut);
       var use = [];
       md.list.forEach(function (it, n) {
-        if (it.kind === "photo" && it.blobId && use.length < PICMAX) use.push({ it: it, n: n });
+        if (it.kind === "photo" && it.blobId) use.push({ it: it, n: n });
       });
       closeSheet();
       progress(5);
@@ -6503,7 +6517,9 @@
           var data = ok ? { files: all, title: ex.name } : { files: files, title: ex.name, text: md.text };
           navigator.share(data).then(function () {
             progress(100);
-            toast("渡しました（写真 " + files.length + "枚とメモ）");
+            toast(over
+              ? "写真 " + files.length + "枚とメモを渡しました（選んだ " + pics.length + "枚のうち、はじめの" + AIMAX + "枚）"
+              : "渡しました（写真 " + files.length + "枚とメモ）");
           }).catch(function (e) {
             progress(100);
             if (!e || e.name !== "AbortError") toast(why(e), true);
