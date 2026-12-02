@@ -1270,9 +1270,9 @@ header.top{padding-top:env(safe-area-inset-top)}
 .fab.wide span{display:block; white-space:nowrap}
 
 .tabbar{
-  /* 5つを等分に割る。こうしておけば、両端の余白も、
-     印どうしの間も、こちらで数えなくても揃う */
-  display:grid; grid-template-columns:repeat(5,1fr);
+  /* 並んでいる数で等分に割る（v132 で「撮る」が増えて6つ。パソコンでは「撮る」を出さず5つ）。
+     こうしておけば、両端の余白も、印どうしの間も、こちらで数えなくても揃う */
+  display:grid; grid-auto-flow:column; grid-auto-columns:1fr;
   background:var(--card); border-top:1px solid var(--line);
   align-items:end;
   padding:7px 4px calc(7px + env(safe-area-inset-bottom));
@@ -2370,24 +2370,6 @@ html.fxopen, html.fxopen body{overflow:hidden}
 .fxbox.painting{cursor:crosshair}
 
 /* ================= v128 現場で撮る ================= */
-/* ホームとフォルダの右下の「撮る」。親指で届く場所に、大きく */
-.quickcam{
-  position:fixed; right:16px; z-index:55;
-  border:0; border-radius:999px; padding:13px 20px 13px 16px;
-  background:var(--mark); color:#fff;
-  display:inline-flex; align-items:center; gap:8px;
-  font-size:15px; font-weight:700; letter-spacing:.04em;
-  box-shadow:0 3px 14px rgba(20,21,26,.24);
-  transition:transform .1s ease-out;
-}
-.quickcam[hidden]{display:none}
-.quickcam svg{width:22px; height:22px; display:block; stroke-width:2}
-.quickcam:active{transform:scale(.94)}
-@media (prefers-color-scheme:dark){
-  :root:not([data-theme="light"]) .quickcam{box-shadow:0 3px 16px rgba(0,0,0,.55)}
-}
-:root[data-theme="dark"] .quickcam{box-shadow:0 3px 16px rgba(0,0,0,.55)}
-
 /* カメラの上の帯の真ん中は空ける（入れるフォルダは下の札で選ぶ。v129） */
 .cam-top .camspace{flex:1}
 /* フォルダとブランドの札。横に送れる。フォルダが上、ブランドがその下 */
@@ -2407,13 +2389,7 @@ html.fxopen, html.fxopen body{overflow:hidden}
 .cambrands .cbadd{padding:5px 11px}
 #camB{top:calc(94px + env(safe-area-inset-top))}
 .cambrands .cbl{min-width:4.2em}
-/* 撮るボタンの、決めておいた入れ先 */
-.quickcam small{
-  font-size:11.5px; font-weight:500; letter-spacing:.02em; opacity:.9;
-  max-width:9em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-}
-.quickcam small[hidden]{display:none}
-.quickcam small::before{content:"→ "}
+
 .tray{border:0; padding:0}
 .tray.saving::after{
   content:""; position:absolute; left:4px; bottom:4px; width:8px; height:8px; border-radius:50%;
@@ -2477,9 +2453,6 @@ html.fxopen, html.fxopen body{overflow:hidden}
 .syncbit.wait, .syncbit.run{color:var(--ink2)}
 .syncbit.off{color:var(--mark)}
 
-/* 撮るボタンが出ている間は、知らせをボタンの上に出す（v129） */
-:root[data-quick="on"] .toast{ bottom:calc(166px + env(safe-area-inset-bottom)); }
-:root[data-quick="on"][data-ad="on"] .toast{ bottom:calc(166px + var(--adh) + env(safe-area-inset-bottom)); }
 
 /* ぶつかった記録を選ぶ画面（v130） */
 .clash{border:1px solid var(--line2); border-radius:var(--r); background:var(--card); padding:10px; display:grid; gap:8px}
@@ -2502,3 +2475,9 @@ details.more > summary::-webkit-details-marker{display:none}
 details.more > summary::before{content:"＋"; font-size:12px; color:var(--ink3)}
 details.more[open] > summary::before{content:"－"}
 details.more > .stack{margin-top:4px}
+
+/* 下の帯の「撮る」（v132）。名前は付けず、絵だけを少し大きく。
+   ほかの印は絵の下に名前があるので、高さの真ん中に置いて釣り合わせる */
+.tabbar button[hidden]{display:none}
+.tabbar .camtab{align-self:center; color:var(--ink)}
+.tabbar .camtab svg{width:27px; height:27px}

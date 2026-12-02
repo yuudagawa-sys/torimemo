@@ -10,7 +10,7 @@
      切り替わったかどうかを、画面の側でも分かるようにしてある。
      黙って新しくなっていると、直したはずのものが
      届いているのか分からない */
-  var APPVER = "131";
+  var APPVER = "132";
 
   /* ============================================================
      小道具
@@ -1183,6 +1183,17 @@
     });
     return out.join(" ");
   }
+  /* 項目を1行の文に。「評価：要連絡 ／ 価格：12000」 */
+  function fieldLine(it) {
+    var f = fieldsOf(it), out = [];
+    typeOf(exById(it && it.exId)).fields.forEach(function (d) {
+      var v = f[d.k];
+      if (!v) return;
+      if (d.opts) d.opts.forEach(function (o) { if (o.k === v) out.push(d.t + "：" + o.t); });
+      else out.push(d.t + "：" + v);
+    });
+    return out.join(" ／ ");
+  }
   function fieldsHtml(it) {
     var f = fieldsOf(it), ty = typeOf(exById(it.exId));
     var picks = "", cells = "";
@@ -1954,25 +1965,14 @@
   window.addEventListener("online", paintSync);
   window.addEventListener("offline", paintSync);
 
-  /* ホームとフォルダの右下に出す「撮る」。1回押せばカメラが開く（v128）。
+  /* 下の帯の「撮る」（v132 でボタンを帯の中に移した）。1回押せばカメラが開く。
      起動したときに勝手にカメラは開かない。毎回すぐ撮るわけではないため。
      パソコンでは出さない（カメラで撮る道具ではないので） */
   function placeQuick() {
     var b = $("quickCam");
-    if (!b) return;
-    var show = (screen === "shelf" || screen === "folder") && !picking && !onDesktop();
-    b.hidden = !show;
-    /* 撮るボタンが出ている間は、知らせ（トースト）をその上に出す。
-       撮って戻った直後の「保存しました」が、ボタンに重ならないように */
-    document.documentElement.setAttribute("data-quick", show ? "on" : "");
-    if (!show) return;
-    /* 棚では、決めておいた入れ先を小さく出す。押す前にどこへ入るか分かるように */
-    var to = $("quickTo"), ex = screen === "shelf" ? exById(savedTarget()) : null;
-    if (to) { to.textContent = ex ? ex.name : ""; to.hidden = !ex; }
-    var dock = document.querySelector(".dock");
-    b.style.bottom = wideDock() ? "24px"
-      : ((dock ? Math.round(dock.getBoundingClientRect().height) : 92) + 14) + "px";
+    if (b) b.hidden = onDesktop();
   }
+
 
   /* 広告を消してあるか。買い切りで消える */
   function adFree() { return recall("adfree") === "1"; }
@@ -6373,6 +6373,9 @@
         + "（" + pad2(t.getHours()) + ":" + pad2(t.getMinutes())
         + (it.durMs ? " ・ " + clock(it.durMs) : "") + "）" + (it.fav ? " ★" : "")
         + (it.kind === "file" && it.name ? "\n" + it.name : ""));
+      /* 写真の項目（評価・価格…）。AIや原稿に渡したとき、メモと一緒に読めるように */
+      var fl = fieldLine(it);
+      if (fl) L.push(fl);
       if (it.memo) L.push(it.memo);
       if (it.tags && it.tags.length) L.push((it.tags || []).map(function (x) { return "#" + x; }).join(" "));
     });
@@ -6420,6 +6423,12 @@
             + "を並び順のまま。</span></div>"
             + '<svg><use href="#i-share"/></svg></button>'
           : "")
+      + ((pics.length && canSharePics())
+          ? '<button class="rowbtn" id="xAi"><div><b>AIに渡す（写真とメモ）</b>'
+            + "<span>写真と、メモの文書（メモ.txt）を一緒に渡します。"
+            + (pics.length > PICMAX ? "写真ははじめの " + PICMAX + " 枚。" : "") + "</span></div>"
+            + '<svg><use href="#i-share"/></svg></button>'
+          : "")
       + '<button class="rowbtn" id="xZip"><div><b>写真とメモ（ZIP）</b>'
       + "<span>写真・動画・録音・書類をまとめて、メモも同梱。相手がフォルポを使っていなくても開けます。</span></div>"
       + '<svg><use href="#i-share"/></svg></button>'
@@ -6464,6 +6473,48 @@
             /* 名前は並び順の番号にする。相手の端末で順に並ぶ */
             var nm = pad2(files.length + 1) + "_" + safeName(ex.name) + "." + extOf(it);
             files.push(new File([r.blob], nm, { type: it.mime || r.blob.type || "image/jpeg" }));
+          }
+        }).catch(function () {}).then(next);
+      })();
+    };
+
+    /* AIに渡す（v132）。写真の名前の番号と、メモ.txt の「## 01.」の番号をそろえる。
+       Claude などのアプリが、どのメモがどの写真のことか結びつけられるように。
+       メモは .txt にする（.md だと共有シートで受け取らない相手がある） */
+    var xa = $("xAi");
+    if (xa) xa.onclick = function () {
+      var md = notesMarkdown(ex, src);
+      var use = [];
+      md.list.forEach(function (it, n) {
+        if (it.kind === "photo" && it.blobId && use.length < PICMAX) use.push({ it: it, n: n });
+      });
+      closeSheet();
+      progress(5);
+      toast("写真を取り出しています…");
+      var files = [], i = 0;
+      (function next() {
+        if (i >= use.length) {
+          progress(96);
+          var note = new File([md.text], "メモ.txt", { type: "text/plain" });
+          var all = files.concat([note]);
+          /* 文書をいっしょに渡せない端末では、写真に文として添える */
+          var ok = false;
+          try { ok = navigator.canShare({ files: all }); } catch (e) {}
+          var data = ok ? { files: all, title: ex.name } : { files: files, title: ex.name, text: md.text };
+          navigator.share(data).then(function () {
+            progress(100);
+            toast("渡しました（写真 " + files.length + "枚とメモ）");
+          }).catch(function (e) {
+            progress(100);
+            if (!e || e.name !== "AbortError") toast(why(e), true);
+          });
+          return;
+        }
+        var u = use[i++];
+        progress(5 + Math.round((i / use.length) * 88));
+        DB.get("blobs", u.it.blobId).then(function (r) {
+          if (r && r.blob) {
+            files.push(new File([r.blob], pad2(u.n + 1) + "." + extOf(u.it), { type: u.it.mime || r.blob.type || "image/jpeg" }));
           }
         }).catch(function () {}).then(next);
       })();

@@ -185,6 +185,8 @@
     <button data-nav="home" aria-current="true"><svg><use href="#i-home"/></svg><span>ホーム</span></button>
     <button data-nav="tags"><svg><use href="#i-tag"/></svg><span>タグ</span></button>
     <button class="addtab" id="btnAdd" data-nav="add"><svg><use href="#i-plus"/></svg><span id="addLabel">新しくつくる</span></button>
+    <!-- 撮る。押せばすぐカメラ。名前は付けず絵だけ（v132） -->
+    <button class="camtab" id="quickCam" aria-label="撮る" hidden><svg><use href="#i-cam"/></svg></button>
     <button data-nav="more"><svg><use href="#i-gear"/></svg><span>設定</span></button>
     <!-- Googleとのやりとりは、ぜんぶこの丸の中にまとめてある -->
     <button class="metab" id="meBtn" aria-label="アカウント"></button>
@@ -197,9 +199,6 @@
   <input id="docIn" class="offscreen" type="file" multiple>
   <input id="skinIn" class="offscreen" type="file" accept="image/*">
 </div>
-
-<!-- ホームとフォルダの右下の「撮る」。1回押せばカメラが開く -->
-<button class="quickcam" id="quickCam" aria-label="撮る" hidden><svg><use href="#i-cam"/></svg><span>撮る</span><small id="quickTo" hidden></small></button>
 
 <div class="scrim" id="scrim"><div class="panel" id="panel"></div></div>
 <div class="mini" id="mini"><div class="minibox" id="minibox"></div></div>
